@@ -24,20 +24,28 @@
   button.on { background:var(--g); color:#02140a; border-color:var(--g); font-weight:600; }
   #go { background:var(--g); color:#02140a; font-weight:700; font-size:18px; padding:14px 34px; border-radius:16px; border:0; }
   #err { color:#ff8a8a; max-width:320px; display:none; }
-  #top { position:fixed; top:0; left:0; right:0; padding:calc(env(safe-area-inset-top) + 8px) 14px 8px; display:flex; justify-content:space-between; pointer-events:none; z-index:5; font-variant-numeric:tabular-nums; font-size:13px; color:var(--g); text-shadow:0 0 6px #000; }
-  #panel { position:fixed; left:0; right:0; bottom:0; z-index:6; background:var(--bg); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); border-top:1px solid var(--line); padding:12px 14px calc(env(safe-area-inset-bottom) + 12px); display:flex; flex-direction:column; gap:8px; transition:transform .25s; }
+  #top { position:fixed; top:0; left:0; right:0; padding:calc(env(safe-area-inset-top) + 8px) 14px 8px; display:flex; justify-content:space-between; align-items:center; pointer-events:none; z-index:5; font-variant-numeric:tabular-nums; font-size:13px; color:var(--g); text-shadow:0 0 6px #000; }
+  #rec { display:none; align-items:center; gap:6px; color:#ff5a5a; }
+  #rec::before { content:""; width:10px; height:10px; border-radius:50%; background:#ff5a5a; animation:blink 1s steps(2,start) infinite; }
+  @keyframes blink { 50% { opacity:0; } }
+  #panel { position:fixed; left:0; right:0; bottom:0; z-index:6; background:var(--bg); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); border-top:1px solid var(--line); padding:10px 14px calc(env(safe-area-inset-bottom) + 10px); display:flex; flex-direction:column; gap:7px; transition:transform .25s; }
   #panel.hidden { transform:translateY(105%); }
   .row { display:flex; gap:8px; }
   .row > button { flex:1; padding:8px 4px; font-size:14px; }
-  .sl { display:grid; grid-template-columns:78px 1fr 40px; align-items:center; gap:8px; font-size:13px; color:#9bc9ab; }
+  .row.tight > button { font-size:12px; padding:8px 2px; }
+  .sl { display:grid; grid-template-columns:70px 1fr 42px; align-items:center; gap:8px; font-size:13px; color:#9bc9ab; }
   .sl output { text-align:right; color:var(--g); font-variant-numeric:tabular-nums; }
-  input[type=range] { width:100%; accent-color:var(--g); height:28px; }
+  input[type=range] { width:100%; accent-color:var(--g); height:26px; }
   #hint { position:fixed; bottom:calc(env(safe-area-inset-bottom) + 10px); left:0; right:0; text-align:center; font-size:12px; color:rgba(56,255,122,.6); z-index:4; display:none; pointer-events:none; }
+  #flash { position:fixed; inset:0; background:#fff; opacity:0; pointer-events:none; z-index:20; }
+  #flash.go { animation:flash .4s ease-out; }
+  @keyframes flash { 0% { opacity:.9; } 100% { opacity:0; } }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <video id="v" playsinline muted autoplay></video>
+<div id="flash"></div>
 
 <div id="start">
   <h1>NIGHTVISION</h1>
@@ -47,7 +55,7 @@
   <small>This is software night vision. iPhones don't give apps their infrared sensor, so in total darkness there is nothing to see.</small>
 </div>
 
-<div id="top"><span id="info"></span><span id="fps"></span></div>
+<div id="top"><span id="info"></span><span id="rec">REC</span><span id="fps"></span></div>
 <div id="hint">Tap the picture to show controls</div>
 
 <div id="panel" class="hidden">
@@ -62,11 +70,18 @@
   <div class="sl"><span>Contrast</span><input id="contrast" type="range" min="0.8" max="2" step="0.05" value="1.2"><output id="contrastO"></output></div>
   <div class="sl"><span>Denoise</span><input id="denoise" type="range" min="0" max="0.95" step="0.01" value="0.8"><output id="denoiseO"></output></div>
   <div class="sl"><span>Zoom</span><input id="zoom" type="range" min="1" max="5" step="0.05" value="1"><output id="zoomO"></output></div>
+  <div class="sl"><span>Trail</span><input id="trailDecay" type="range" min="0.85" max="0.995" step="0.005" value="0.95"><output id="trailDecayO"></output></div>
   <div class="row">
     <button id="auto" class="on">Auto</button>
     <button id="freeze">Freeze</button>
     <button id="flip">Flip cam</button>
     <button id="torch" style="display:none">Torch</button>
+  </div>
+  <div class="row tight">
+    <button id="capture">Capture</button>
+    <button id="record">Record</button>
+    <button id="trailToggle">Trail</button>
+    <button id="trailClear">Clear</button>
     <button id="hide">Hide</button>
   </div>
 </div>
@@ -76,15 +91,15 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const canvas = $('c'), video = $('v');
-const S = { mode:1, gain:10, gamma:1.6, contrast:1.2, denoise:0.8, zoom:1, auto:true, facing:'environment' };
+const S = { mode:1, gain:10, gamma:1.6, contrast:1.2, denoise:0.8, zoom:1, trailDecay:0.95, trail:false, auto:true, facing:'environment' };
 try { Object.assign(S, JSON.parse(localStorage.getItem('nv') || '{}')); } catch (e) {}
+S.trail = false;
 const save = () => { try { localStorage.setItem('nv', JSON.stringify(S)); } catch (e) {} };
 
-// ---------- WebGL ----------
-let gl, isGL2, prog1, prog2, quad, targets = [], cur = 0, camTex, tw = 0, th = 0, first = true, halfOK = false;
+let gl, isGL2, prog1, prog2, trailProg, quad, targets = [], cur = 0, camTex, tw = 0, th = 0, first = true, halfOK = false;
+let trailTargets = [], trailCur = 0, frameTex = null;
 
 const VS = 'attribute vec2 p; varying vec2 v; void main(){ v = p*0.5+0.5; gl_Position = vec4(p,0.,1.); }';
-// Pass 1: apply gain and blend with history (motion-aware temporal average)
 const FS1 = `precision highp float; varying vec2 v;
 uniform sampler2D uCam, uHist; uniform float uGain, uK, uFirst;
 void main(){
@@ -96,7 +111,6 @@ void main(){
   float k = uK * (1.0 - m) * (1.0 - uFirst);
   gl_FragColor = vec4(mix(c, h, k), 1.);
 }`;
-// Pass 2: tone curve, contrast, colour mode, zoom
 const FS2 = `precision highp float; varying vec2 v;
 uniform sampler2D uT; uniform float uZoom, uMirror, uGamma, uContrast, uMode;
 void main(){
@@ -125,6 +139,13 @@ void main(){
   if (uMode < 0.5 || (uMode > 1.5 && uMode < 2.5)) col = clamp((col - 0.5) * uContrast + 0.5, 0., 1.);
   gl_FragColor = vec4(col, 1.);
 }`;
+const FS_TRAIL = `precision highp float; varying vec2 v;
+uniform sampler2D uFrame, uTrail; uniform float uDecay;
+void main(){
+  vec3 f = texture2D(uFrame, v).rgb;
+  vec3 t = texture2D(uTrail, v).rgb * uDecay;
+  gl_FragColor = vec4(max(f, t), 1.);
+}`;
 
 function compile(type, src) {
   const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
@@ -147,7 +168,7 @@ function initGL() {
   gl = canvas.getContext('webgl2', opt); isGL2 = !!gl;
   if (!gl) gl = canvas.getContext('webgl', opt);
   if (!gl) throw new Error('WebGL is not available on this device.');
-  prog1 = program(FS1); prog2 = program(FS2);
+  prog1 = program(FS1); prog2 = program(FS2); trailProg = program(FS_TRAIL);
   quad = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, quad);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -172,13 +193,25 @@ function makeTarget(w, h) {
   }
   throw new Error('Could not create render buffers.');
 }
+function clearTrail() {
+  if (!gl || !trailTargets.length) return;
+  for (const t of trailTargets) { gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo); gl.viewport(0, 0, tw, th); gl.clearColor(0,0,0,1); gl.clear(gl.COLOR_BUFFER_BIT); }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
 function resizeTargets(w, h) {
   for (const t of targets) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fbo); }
   targets = [makeTarget(w, h), makeTarget(w, h)]; tw = w; th = h; first = true; cur = 0;
   canvas.width = w; canvas.height = h;
+  for (const t of trailTargets) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fbo); }
+  trailTargets = [makeTarget(w, h), makeTarget(w, h)]; trailCur = 0;
+  if (frameTex) gl.deleteTexture(frameTex);
+  frameTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, frameTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  clearTrail();
 }
 
-// ---------- Camera ----------
 let stream = null, track = null, torchOn = false, wake = null;
 async function startCamera() {
   if (stream) stream.getTracks().forEach(t => t.stop());
@@ -193,7 +226,6 @@ async function startCamera() {
   if (!stream) throw err;
   track = stream.getVideoTracks()[0];
   video.srcObject = stream; await video.play();
-  // Ask the camera itself for more light where Safari allows it
   try {
     const caps = track.getCapabilities ? track.getCapabilities() : {};
     const adv = {};
@@ -206,10 +238,9 @@ async function startCamera() {
   try { if ('wakeLock' in navigator) wake = await navigator.wakeLock.request('screen'); } catch (e) {}
 }
 
-// ---------- Render loop ----------
 const probe = document.createElement('canvas'); probe.width = 24; probe.height = 18;
 const pctx = probe.getContext('2d', { willReadFrequently:true });
-let frozen = false, lastT = -1, n = 0, gainNow = S.gain, fpsC = 0, fpsT = performance.now(), fpsV = 0;
+let frozen = false, lastT = -1, n = 0, gainNow = S.gain, fpsC = 0, fpsT = performance.now(), fpsV = 0, captureReq = false;
 
 function autoGain() {
   try {
@@ -217,7 +248,6 @@ function autoGain() {
     const d = pctx.getImageData(0, 0, 24, 18).data; let s = 0;
     for (let i = 0; i < d.length; i += 4) s += (0.299*d[i] + 0.587*d[i+1] + 0.114*d[i+2]) / 255;
     const mean = Math.max(s / (d.length / 4), 0.004);
-    // sensor values are gamma-encoded; aim the boosted average near 0.32
     const target = Math.min(S.gain, Math.max(1, 0.32 / mean));
     gainNow = Math.exp(Math.log(gainNow) + (Math.log(target) - Math.log(gainNow)) * 0.2);
   } catch (e) {}
@@ -250,16 +280,64 @@ function frame(now) {
   gl.uniform1f(prog2.u.uZoom, S.zoom); gl.uniform1f(prog2.u.uMirror, S.facing === 'user' ? 1 : 0);
   gl.uniform1f(prog2.u.uGamma, S.gamma); gl.uniform1f(prog2.u.uContrast, S.contrast); gl.uniform1f(prog2.u.uMode, S.mode);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  if (S.trail && frameTex) {
+    gl.bindTexture(gl.TEXTURE_2D, frameTex);
+    gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, canvas.width, canvas.height);
+    const tSrc = trailTargets[trailCur], tDst = trailTargets[1 - trailCur];
+    gl.useProgram(trailProg);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, frameTex); gl.uniform1i(trailProg.u.uFrame, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tSrc.tex); gl.uniform1i(trailProg.u.uTrail, 1);
+    gl.uniform1f(trailProg.u.uDecay, (newFrame && !frozen) ? S.trailDecay : 1.0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, tDst.fbo); gl.viewport(0, 0, tw, th);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (newFrame && !frozen) trailCur = 1 - trailCur;
+  }
   if (now - fpsT > 1000) { fpsV = Math.round(fpsC * 1000 / (now - fpsT)); fpsC = 0; fpsT = now; }
-  $('info').textContent = (frozen ? 'FROZEN · ' : '') + 'boost ×' + gainNow.toFixed(1) + (S.auto ? ' auto' : '');
+  $('info').textContent = (frozen ? 'FROZEN · ' : '') + 'boost ×' + gainNow.toFixed(1) + (S.auto ? ' auto' : '') + (S.trail ? ' · trail' : '');
   $('fps').textContent = fpsV + ' fps' + (halfOK ? '' : ' · lo-prec');
+  if (captureReq) { captureReq = false; doPhoto(); }
 }
 
-// ---------- UI ----------
-const sliders = ['gain', 'gamma', 'contrast', 'denoise', 'zoom'];
+async function shareOrSave(blob, filename, mime) {
+  try {
+    const file = new File([blob], filename, { type: mime });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: 'NightVision' }); return; }
+  } catch (e) { if (e && e.name === 'AbortError') return; }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 15000);
+}
+function doPhoto() {
+  const f = $('flash'); f.classList.remove('go'); void f.offsetWidth; f.classList.add('go');
+  canvas.toBlob(b => { if (b) shareOrSave(b, 'nightvision-' + Date.now() + '.png', 'image/png'); }, 'image/png');
+}
+
+let recorder = null, recChunks = [], recording = false;
+function toggleRecord() {
+  if (!recording) {
+    if (!window.MediaRecorder || !canvas.captureStream) { alert('Video recording is not supported on this browser.'); return; }
+    const mime = ['video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find(m => { try { return MediaRecorder.isTypeSupported(m); } catch (e) { return false; } });
+    if (!mime) { alert('Video recording is not supported on this browser.'); return; }
+    let s; try { s = canvas.captureStream(30); } catch (e) { alert('Could not start recording on this device.'); return; }
+    recChunks = [];
+    recorder = new MediaRecorder(s, { mimeType: mime });
+    recorder.ondataavailable = e => { if (e.data && e.data.size) recChunks.push(e.data); };
+    recorder.onstop = () => { const blob = new Blob(recChunks, { type: mime }); shareOrSave(blob, 'nightvision-' + Date.now() + (mime.indexOf('mp4') >= 0 ? '.mp4' : '.webm'), mime); };
+    recorder.start();
+    recording = true; $('record').classList.add('on'); $('record').textContent = 'Stop'; $('rec').style.display = 'flex';
+  } else {
+    try { recorder.stop(); } catch (e) {}
+    recording = false; $('record').classList.remove('on'); $('record').textContent = 'Record'; $('rec').style.display = 'none';
+  }
+}
+
+const sliders = ['gain', 'gamma', 'contrast', 'denoise', 'zoom', 'trailDecay'];
 function syncUI() {
   for (const k of sliders) { $(k).value = S[k]; $(k + 'O').textContent = k === 'zoom' ? S[k].toFixed(1) + '×' : (+S[k]).toFixed(k === 'gain' ? 0 : 2).replace(/\.00$/, ''); }
   $('auto').classList.toggle('on', S.auto);
+  $('trailToggle').classList.toggle('on', S.trail);
   document.querySelectorAll('#modes button').forEach(b => b.classList.toggle('on', +b.dataset.m === S.mode));
   if (S.auto) gainNow = Math.min(gainNow, S.gain); else gainNow = S.gain;
 }
@@ -268,11 +346,15 @@ $('modes').addEventListener('click', e => { const b = e.target.closest('button')
 $('auto').onclick = () => { S.auto = !S.auto; syncUI(); save(); };
 $('freeze').onclick = e => { frozen = !frozen; e.currentTarget.classList.toggle('on', frozen); };
 $('hide').onclick = () => { $('panel').classList.add('hidden'); $('hint').style.display = 'block'; };
+$('capture').onclick = () => { captureReq = true; };
+$('record').onclick = toggleRecord;
+$('trailToggle').onclick = () => { S.trail = !S.trail; if (S.trail) clearTrail(); syncUI(); save(); };
+$('trailClear').onclick = clearTrail;
 canvas.addEventListener('click', () => {
-  const p = $('panel'); const hidden = p.classList.toggle('hidden');
+  const hidden = $('panel').classList.toggle('hidden');
   $('hint').style.display = hidden ? 'block' : 'none';
 });
-$('flip').onclick = async () => { S.facing = S.facing === 'user' ? 'environment' : 'user'; save(); first = true; try { await startCamera(); } catch (e) { showErr(e); } };
+$('flip').onclick = async () => { S.facing = S.facing === 'user' ? 'environment' : 'user'; save(); first = true; try { await startCamera(); clearTrail(); } catch (e) { showErr(e); } };
 $('torch').onclick = async e => {
   try { torchOn = !torchOn; await track.applyConstraints({ advanced:[{ torch:torchOn }] }); e.currentTarget.classList.toggle('on', torchOn); }
   catch (err) { torchOn = false; e.currentTarget.style.display = 'none'; }
