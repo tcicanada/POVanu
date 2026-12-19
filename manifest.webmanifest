@@ -1,0 +1,10 @@
+{
+  "name": "NightVision",
+  "short_name": "NightVision",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#000000",
+  "theme_color": "#000000"
+}
